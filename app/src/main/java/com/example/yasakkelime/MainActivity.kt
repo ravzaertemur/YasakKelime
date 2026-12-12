@@ -46,6 +46,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.Query
 import kotlinx.coroutines.delay
 
 // ---------------------------------------------------------------
@@ -149,7 +151,7 @@ class OyunViewModel : ViewModel() {
         puan2 = 0
         aktifTakim = 1
         oynananTur = 0
-        deste = kelimeler.shuffled()
+        deste = aktifKelimeler.shuffled()
         kartIndex = 0
         ekran = Ekran.HAZIR
     }
@@ -164,7 +166,7 @@ class OyunViewModel : ViewModel() {
 
     private fun sonrakiKart() {
         if (kartIndex + 1 >= deste.size) {
-            deste = kelimeler.shuffled()   // kartlar bittiyse yeniden karistir
+            deste = aktifKelimeler.shuffled()   // kartlar bittiyse yeniden karistir
             kartIndex = 0
         } else {
             kartIndex++
@@ -190,11 +192,85 @@ class OyunViewModel : ViewModel() {
     /** Tur sonu ekraninda "Devam"a basinca */
     fun devamEt() {
         if (oynananTur >= turSayisi * 2) {
-            skorlar.add(0, SkorKaydi(takim1, puan1, takim2, puan2))
+            val kayit = SkorKaydi(takim1, puan1, takim2, puan2)
+            skorlar.add(0, kayit)
+            skoruKaydet(kayit)      // Firestore'a yaz
             ekran = Ekran.OYUN_SONU
         } else {
             aktifTakim = if (aktifTakim == 1) 2 else 1
             ekran = Ekran.HAZIR
+        }
+    }
+
+    // ---------------- FIREBASE (Firestore) ----------------
+
+    private val db = FirebaseFirestore.getInstance()
+
+    /** Oyunda kullanilacak kartlar. Firestore'dan gelirse onlar, gelmezse gomulu liste. */
+    private var aktifKelimeler: List<Kart> = kelimeler
+
+    init {
+        // Uygulama acilinca veritabanindan skorlari ve kelimeleri cek
+        skorlariYukle()
+        kelimeleriYukle()
+    }
+
+    /** "skorlar" koleksiyonundan son 50 oyunu, en yeni en ustte olacak sekilde okur */
+    private fun skorlariYukle() {
+        db.collection("skorlar")
+            .orderBy("tarih", Query.Direction.DESCENDING)
+            .limit(50)
+            .get()
+            .addOnSuccessListener { sonuc ->
+                skorlar.clear()
+                for (belge in sonuc) {
+                    skorlar.add(
+                        SkorKaydi(
+                            belge.getString("takim1") ?: "",
+                            (belge.getLong("puan1") ?: 0L).toInt(),
+                            belge.getString("takim2") ?: "",
+                            (belge.getLong("puan2") ?: 0L).toInt()
+                        )
+                    )
+                }
+            }
+    }
+
+    /** Biten oyunun skorunu "skorlar" koleksiyonuna yeni belge olarak ekler */
+    private fun skoruKaydet(kayit: SkorKaydi) {
+        val veri = hashMapOf(
+            "takim1" to kayit.takim1,
+            "puan1" to kayit.puan1,
+            "takim2" to kayit.takim2,
+            "puan2" to kayit.puan2,
+            "tarih" to System.currentTimeMillis()
+        )
+        db.collection("skorlar").add(veri)
+    }
+
+    /** "kelimeler" koleksiyonunu okur. Bossa gomulu kartlari veritabanina yukler. */
+    private fun kelimeleriYukle() {
+        db.collection("kelimeler").get()
+            .addOnSuccessListener { sonuc ->
+                val liste = sonuc.mapNotNull { belge ->
+                    val kelime = belge.getString("kelime")
+                    val yasaklar = belge.get("yasaklar") as? List<*>
+                    if (kelime != null && yasaklar != null) Kart(kelime, yasaklar.map { it.toString() }) else null
+                }
+                if (liste.isEmpty()) {
+                    kelimeleriVeritabaninaYukle()
+                } else {
+                    aktifKelimeler = liste
+                }
+            }
+        // Internet yoksa hicbir sey olmaz, oyun gomulu kartlarla calisir
+    }
+
+    /** Ilk calistirmada bir kere: gomulu 40 karti Firestore'a yazar */
+    private fun kelimeleriVeritabaninaYukle() {
+        for (kart in kelimeler) {
+            val veri = hashMapOf("kelime" to kart.kelime, "yasaklar" to kart.yasaklar)
+            db.collection("kelimeler").document(kart.kelime).set(veri)
         }
     }
 
